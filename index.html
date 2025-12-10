@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>數字拼字金幣挑戰</title>
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'primary': '#4f46e5',
+                        'secondary': '#facc15',
+                        'background': '#f9fafb',
+                        'success': '#10b981',
+                        'error': '#ef4444',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        /* 自定義樣式 */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        
+        .letter-tile {
+            cursor: pointer;
+            transition: transform 0.1s ease-in-out, background-color 0.1s;
+            user-select: none;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+        }
+        .letter-tile:hover:not(.empty-spot) {
+            transform: translateY(-2px) scale(1.05);
+            box-shadow: 0 6px 10px -2px rgba(0, 0, 0, 0.15);
+        }
+        .empty-spot {
+            background-color: #e5e7eb; /* 灰色背景 */
+        }
+        .correct-animation {
+            animation: pulse-correct 0.5s ease-in-out;
+        }
+        @keyframes pulse-correct {
+            0% { transform: scale(1); background-color: #6ee7b7; }
+            50% { transform: scale(1.05); background-color: #34d399; }
+            100% { transform: scale(1); background-color: #6ee7b7; }
+        }
+        .incorrect-animation {
+            animation: shake 0.5s;
+        }
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-5px); }
+            40%, 80% { transform: translateX(5px); }
+        }
+        /* 載入指示器動畫 */
+        .loading-dot {
+            animation: dot-pulse 1.5s infinite;
+        }
+        .loading-dot:nth-child(2) {
+            animation-delay: 0.3s;
+        }
+        .loading-dot:nth-child(3) {
+            animation-delay: 0.6s;
+        }
+        @keyframes dot-pulse {
+            0%, 100% { opacity: 0.3; transform: scale(0.8); }
+            50% { opacity: 1; transform: scale(1); }
+        }
+        /* 暱稱輸入 Modal 樣式 */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.6);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+        }
+        .modal-content {
+            background-color: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+            width: 90%;
+            max-width: 400px;
+            transform: scale(0.9);
+            animation: modal-in 0.3s forwards;
+        }
+        @keyframes modal-in {
+            to { transform: scale(1); }
+        }
+    </style>
+
+    <!-- 載入 Firebase 函式庫 -->
+    <script type="module">
+        // Firebase 導入 (使用穩定版本)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, query, collection, limit, orderBy, addDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // 設定 Firestore 紀錄級別 (用於除錯)
+        setLogLevel('Debug');
+
+        // =========================================================
+        // 使用者提供的 Firebase 設定 (已替換環境變數)
+        // =========================================================
+        // 注意：這裡使用的配置來自於上一個回合，如果使用者使用的是其他 Firebase 專案，需要替換這裡的參數。
+        const firebaseConfig = {
+            apiKey: "AIzaSyBwNCOAnunGj1AQju45YoTieFvOLe6fIHw",
+            authDomain: "englishlearn1.firebaseapp.com",
+            projectId: "englishlearn1",
+            storageBucket: "englishlearn1.firebasestorage.app",
+            messagingSenderId: "138242255114",
+            appId: "1:138242255114:web:4062f53b034cb48906f2f3",
+            measurementId: "G-KXNZK2ELPJ"
+        };
+        
+        // 使用 projectId 作為 Firestore 路徑的 App ID
+        const appId = firebaseConfig.projectId;
+        const initialAuthToken = null; // 由於使用個人設定，移除對外部 Token 的依賴
+        // =========================================================
+
+        // 應用程式狀態 (State)
+        const gameState = {
+            db: null,
+            auth: null,
+            userId: null, // 用於個人最高分和高亮排行榜上的自己
+            isAuthReady: false,
+            currentScore: 0,
+            highScore: 0,
+            nickname: localStorage.getItem('playerNickname') || '', // 儲存暱稱作為預設值
+            wordIndex: 0,
+            words: [
+                { number: 1, word: "ONE", wordCn: "一", letters: ["O", "N", "E"] },
+                { number: 2, word: "TWO", wordCn: "二", letters: ["T", "W", "O"] },
+                { number: 3, word: "THREE", wordCn: "三", letters: ["T", "H", "R", "E", "E"] },
+                { number: 4, word: "FOUR", wordCn: "四", letters: ["F", "O", "U", "R"] },
+                { number: 5, word: "FIVE", wordCn: "五", letters: ["F", "I", "V", "E"] }
+            ],
+            scrambledLetters: [], 
+            currentGuess: [],     
+            gameStarted: false,
+            gameFinished: false,
+            lastCorrectWord: null, 
+            awaitingNextWord: false,
+            leaderboard: [], // 全球排行榜數據
+            showNicknameModal: false, // 控制暱稱輸入彈窗
+            scoreToSubmit: 0, // 暫存需要提交的分數
+            message: "點擊開始遊戲，挑戰數字拼字！",
+            currentWordAttempts: 0, // 新增：追蹤目前單字的嘗試次數 (0=第一次嘗試)
+        };
+        
+        // 取得 HTML 元素
+        const $score = document.getElementById('current-score');
+        const $highScore = document.getElementById('high-score');
+        const $questionNumber = document.getElementById('question-number');
+        const $questionPrompt = document.getElementById('question-prompt');
+        const $guessArea = document.getElementById('guess-area');
+        const $scrambleArea = document.getElementById('scramble-area');
+        const $messageBox = document.getElementById('message-box');
+        const $gameContainer = document.getElementById('game-container');
+        const $startButton = document.getElementById('start-button');
+        const $loading = document.getElementById('loading');
+        const $submitButton = document.getElementById('submit-button');
+        const $leaderboardArea = document.getElementById('leaderboard-area');
+        const $nicknameInputModal = document.getElementById('nickname-input-modal');
+        const $nicknameInput = document.getElementById('nickname-input');
+
+        // Firestore 路徑計算函式
+        const getHighScoreDocRef = (db, userId) => {
+            // 私人資料路徑: /artifacts/{appId}/users/{userId}/highscores/spelling
+            return doc(db, 'artifacts', appId, 'users', userId, 'highscores', 'spelling');
+        };
+
+        const getLeaderboardCollectionRef = (db) => {
+            // 公開資料路徑: /artifacts/{appId}/public/data/leaderboard
+            return collection(db, 'artifacts', appId, 'public', 'data', 'leaderboard');
+        }
+
+        // 文字轉語音函式 (使用 Web Speech API)
+        const speak = (text) => {
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+                const utterance = new SpeechSynthesisUtterance(text);
+                
+                const setVoice = () => {
+                    const voices = window.speechSynthesis.getVoices();
+                    const englishVoice = voices.find(voice => voice.lang.startsWith('en-'));
+                    if (englishVoice) {
+                        utterance.voice = englishVoice;
+                    } 
+                    utterance.lang = 'en-US';
+                    utterance.rate = 0.8;
+                    window.speechSynthesis.speak(utterance);
+                };
+
+                if (window.speechSynthesis.getVoices().length === 0) {
+                    window.speechSynthesis.onvoiceschanged = setVoice;
+                } else {
+                    setVoice();
+                }
+            } else {
+                console.warn("您的瀏覽器不支援文字轉語音。");
+                gameState.message = "發音功能不支援。請更新瀏覽器。";
+                renderUI();
+            }
+        };
+
+        // 初始化 Firebase 和認證
+        const initializeFirebase = async () => {
+            try {
+                if (!firebaseConfig.apiKey) {
+                    console.error("Firebase 配置不完整。應用程式將無法儲存高分紀錄。");
+                    gameState.message = "Firebase 配置不完整。無法儲存高分紀錄。";
+                    $loading.classList.add('hidden');
+                    $startButton.classList.remove('hidden');
+                    return;
+                }
+                
+                const app = initializeApp(firebaseConfig);
+                gameState.db = getFirestore(app);
+                gameState.auth = getAuth(app);
+
+                // 進行匿名登入 (使用者的個人 Firebase 專案)
+                await signInAnonymously(gameState.auth);
+                
+                // 狀態變更監聽
+                onAuthStateChanged(gameState.auth, (user) => {
+                    if (user) {
+                        gameState.userId = user.uid;
+                        gameState.isAuthReady = true;
+                        console.log("Firebase 認證成功。User ID:", gameState.userId);
+                        loadHighScore();
+                        loadLeaderboard();
+                    } else {
+                        console.log("使用者已登出或未認證。");
+                        gameState.userId = null;
+                        gameState.isAuthReady = true;
+                        $loading.classList.add('hidden');
+                        $startButton.classList.remove('hidden');
+                        renderUI();
+                    }
+                });
+            } catch (error) {
+                console.error("Firebase 初始化失敗:", error);
+                gameState.message = "Firebase 初始化失敗。請檢查設定。";
+                $loading.classList.add('hidden');
+                $startButton.classList.remove('hidden');
+            }
+        };
+
+        // 載入最高分數 (私人)
+        const loadHighScore = () => {
+            if (!gameState.db || !gameState.userId) return;
+
+            const docRef = getHighScoreDocRef(gameState.db, gameState.userId);
+            
+            onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    gameState.highScore = docSnap.data().maxCoins || 0;
+                } else {
+                    gameState.highScore = 0;
+                }
+                $highScore.textContent = gameState.highScore;
+                $loading.classList.add('hidden');
+                renderUI();
+            }, (error) => {
+                // 錯誤處理：權限問題會在這裡捕獲
+                console.error("即時監聽個人最高分數失敗:", error);
+                gameState.highScore = 0;
+                $highScore.textContent = gameState.highScore;
+                gameState.message = `錯誤: 無法載入最高紀錄 (${error.message})。請檢查您的 Firebase Security Rules。`;
+                $loading.classList.add('hidden');
+                renderUI();
+            });
+        };
+
+        // 載入全球排行榜 (公開)
+        const loadLeaderboard = () => {
+            if (!gameState.db || !gameState.userId) return;
+
+            const leaderboardRef = getLeaderboardCollectionRef(gameState.db);
+            // 查詢分數最高的前 10 筆
+            const q = query(leaderboardRef, orderBy('score', 'desc'), limit(10));
+            
+            onSnapshot(q, (snapshot) => {
+                gameState.leaderboard = snapshot.docs.map(doc => ({
+                    ...doc.data(),
+                    docId: doc.id // 獲取文件 ID
+                }));
+                // 由於 Firestore 的 onSnapshot 在內部排序，我們不需要在客戶端再次排序
+                // 但是為了顯示，我們將其限制為前 10 名
+                renderUI();
+            }, (error) => {
+                // 錯誤處理：權限問題會在這裡捕獲
+                console.error("即時監聽排行榜失敗:", error);
+                gameState.leaderboard = [];
+                gameState.message = `錯誤: 無法載入排行榜 (${error.message})。請檢查您的 Firebase Security Rules。`;
+                renderUI();
+            });
+        };
+
+        // 儲存最高分數 (私人) & 觸發全球榜提交 (現在總是觸發提交，只要分數 > 0)
+        const saveHighScore = async () => {
+            if (!gameState.db || !gameState.userId) return;
+
+            const currentScore = gameState.currentScore;
+
+            // 1. 處理個人最高分數 (私人紀錄)
+            if (currentScore > gameState.highScore) {
+                try {
+                    const docRef = getHighScoreDocRef(gameState.db, gameState.userId);
+                    // 這裡必須等待，確保 high-score 狀態更新
+                    await setDoc(docRef, { maxCoins: currentScore }, { merge: true }); 
+                    gameState.highScore = currentScore;
+                    console.log("新的個人最高分數已儲存:", currentScore);
+                } catch (e) {
+                    console.error("儲存個人最高分數失敗:", e);
+                    gameState.message = `儲存最高分數失敗: ${e.message}。請檢查寫入權限。`;
+                }
+            } 
+            
+            // 2. 處理全球排行榜提交 (公開紀錄) - 只要分數大於 0 就提交
+            if (currentScore > 0) {
+                gameState.scoreToSubmit = currentScore; 
+                showNicknameInput(); // 觸發暱稱輸入彈窗
+            } else {
+                // 如果分數為 0
+                gameState.message = "遊戲結束！本次分數為 0，不提交至排行榜。";
+                renderUI();
+            }
+        };
+
+        // 儲存分數到全球排行榜 (使用 addDoc 創建新文件，不使用 userId 作為 ID)
+        const saveGlobalScore = async (score, nickname) => {
+            if (!gameState.db || score === 0) return;
+            
+            try {
+                const leaderboardRef = getLeaderboardCollectionRef(gameState.db);
+                
+                // 使用 addDoc 讓 Firestore 自動生成文件 ID (滿足不使用個人 ID 作為紀錄的唯一鍵的要求)
+                await addDoc(leaderboardRef, {
+                    userId: gameState.userId, // 仍然保留 userId, 用於排行榜上高亮顯示當前玩家
+                    nickname: nickname || '匿名玩家',
+                    score: score,
+                    timestamp: new Date().toISOString()
+                });
+
+                gameState.message = `恭喜！您的 ${score} 金幣分數已提交至全球排行榜！`;
+                console.log("全球分數已提交:", { score, nickname });
+            } catch (e) {
+                console.error("提交全球分數失敗:", e);
+                gameState.message = `錯誤：提交全球分數失敗 (${e.message})。請檢查寫入權限。`;
+            }
+            // 清除待提交分數
+            gameState.scoreToSubmit = 0; 
+            renderUI();
+        }
+
+        // 顯示暱稱輸入框
+        const showNicknameInput = () => {
+            if (gameState.scoreToSubmit === 0) return; // 只有需要提交分數時才彈出
+            
+            gameState.showNicknameModal = true;
+            // 預先填入現有暱稱或一個預設值
+            $nicknameInput.value = gameState.nickname || `玩家${Math.floor(Math.random() * 9999) + 1000}`;
+            renderUI();
+        }
+        
+        // 處理暱稱提交
+        const handleNicknameSubmit = () => {
+            let nickname = $nicknameInput.value.trim();
+            if (nickname.length < 2 || nickname.length > 12) {
+                // 應使用自定義模態框顯示，這裡為了簡潔僅更新訊息
+                gameState.message = "暱稱長度需介於 2 到 12 個字元！";
+                renderUI();
+                return;
+            }
+            
+            // 儲存暱稱到 localStorage 作為下次的預設值
+            localStorage.setItem('playerNickname', nickname);
+            gameState.nickname = nickname;
+            gameState.showNicknameModal = false;
+            
+            // 提交分數到全球榜
+            saveGlobalScore(gameState.scoreToSubmit, nickname);
+            renderUI();
+        }
+        
+        // -------------------------------------
+        // 遊戲邏輯
+        // -------------------------------------
+
+        // 洗牌函式 (Fisher-Yates 演算法)
+        const shuffleArray = (array) => {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        };
+
+        // 開始新遊戲
+        const startGame = () => {
+            gameState.currentScore = 0;
+            gameState.wordIndex = 0;
+            gameState.currentWordAttempts = 0; // 重置嘗試次數
+            gameState.gameStarted = true;
+            gameState.gameFinished = false;
+            gameState.awaitingNextWord = false;
+            gameState.lastCorrectWord = null;
+            gameState.message = "挑戰開始！";
+            loadNewWord();
+        };
+
+        // 載入新單字
+        const loadNewWord = () => {
+            if (gameState.wordIndex >= gameState.words.length) {
+                endGame();
+                return;
+            }
+
+            gameState.currentWordAttempts = 0; // 載入新單字時重置嘗試次數
+            const currentWordObj = gameState.words[gameState.wordIndex];
+            
+            const lettersToScramble = [...currentWordObj.letters];
+            gameState.scrambledLetters = shuffleArray(lettersToScramble).map((letter, index) => ({
+                id: index,
+                letter: letter,
+                used: false
+            }));
+            
+            gameState.currentGuess = new Array(currentWordObj.word.length).fill(null).map((_, index) => ({
+                id: null,
+                letter: null,
+                spotIndex: index
+            }));
+
+            gameState.message = `第 ${gameState.wordIndex + 1} 題：拼出數字 ${currentWordObj.number} 的英文！`;
+            renderUI();
+        };
+
+        // 處理字母點擊
+        const handleLetterClick = (event) => {
+            if (gameState.gameFinished || gameState.awaitingNextWord) return;
+
+            const letterId = parseInt(event.target.dataset.id);
+            const spotIndex = parseInt(event.target.dataset.spotIndex);
+            
+            if (event.currentTarget.closest('#scramble-area')) {
+                const letterObj = gameState.scrambledLetters.find(l => l.id === letterId);
+                if (!letterObj || letterObj.used) return;
+
+                const emptySpotIndex = gameState.currentGuess.findIndex(s => s.letter === null);
+                if (emptySpotIndex !== -1) {
+                    letterObj.used = true;
+                    gameState.currentGuess[emptySpotIndex].letter = letterObj.letter;
+                    gameState.currentGuess[emptySpotIndex].id = letterObj.id;
+                    renderUI();
+                }
+            }
+
+            else if (event.currentTarget.closest('#guess-area')) {
+                const guessSpot = gameState.currentGuess[spotIndex];
+                if (!guessSpot || guessSpot.letter === null) return;
+                
+                const sourceLetter = gameState.scrambledLetters.find(l => l.id === guessSpot.id);
+                if (sourceLetter) {
+                    sourceLetter.used = false;
+                }
+                
+                guessSpot.letter = null;
+                guessSpot.id = null;
+                renderUI();
+            }
+        };
+
+        // 進入下一題
+        const handleNextWord = () => {
+            if (!gameState.awaitingNextWord) return;
+            
+            gameState.awaitingNextWord = false;
+            gameState.lastCorrectWord = null;
+            gameState.wordIndex++;
+            loadNewWord();
+        }
+
+        // 重新發音上次答對的單字
+        const speakLastWord = () => {
+            if (gameState.lastCorrectWord) {
+                speak(gameState.lastCorrectWord);
+            }
+        }
+
+        // 提交答案
+        const handleSubmit = () => {
+            if (gameState.gameFinished || gameState.awaitingNextWord) return;
+            
+            const currentWord = gameState.words[gameState.wordIndex].word;
+            const userGuess = gameState.currentGuess.map(s => s.letter).join('');
+            
+            if (userGuess.includes('null')) {
+                gameState.message = "請先完成拼字！";
+                $messageBox.classList.add('incorrect-animation');
+                setTimeout(() => $messageBox.classList.remove('incorrect-animation'), 500);
+                renderUI();
+                return;
+            }
+
+            if (userGuess === currentWord) {
+                // *** 答對邏輯：計算分數並準備進入下一題 ***
+                
+                let pointsAwarded = 0;
+                const attempt = gameState.currentWordAttempts; // 0=第一次, 1=第二次, ...
+                
+                if (attempt === 0) {
+                    pointsAwarded = 100;
+                } else if (attempt === 1) {
+                    pointsAwarded = 50;
+                } else if (attempt === 2) {
+                    pointsAwarded = 30;
+                } else if (attempt === 3) {
+                    pointsAwarded = 10;
+                } else {
+                    pointsAwarded = 0; // 第五次或更多，不給分
+                }
+                
+                gameState.currentScore += pointsAwarded;
+                gameState.currentWordAttempts = 0; // 重置嘗試次數
+
+                gameState.awaitingNextWord = true;
+                gameState.lastCorrectWord = currentWord;
+                
+                const pointsMessage = pointsAwarded > 0 ? `獲得 ${pointsAwarded} 金幣！` : `雖然答對了，但已超過分數獎勵次數。`;
+                gameState.message = `恭喜！答案是 ${currentWord}。${pointsMessage} 請點擊單字發音或下一題。`;
+                speak(currentWord);
+                $gameContainer.classList.add('correct-animation');
+                setTimeout(() => {
+                    $gameContainer.classList.remove('correct-animation');
+                }, 500);
+
+            } else {
+                // *** 答錯邏輯：停留在同一單字並增加嘗試次數 ***
+                gameState.currentWordAttempts++; // 增加嘗試次數
+                
+                // 將猜測區的字母全部移回提示區，讓玩家重試
+                gameState.currentGuess.forEach(guessSpot => {
+                    if (guessSpot.id !== null) {
+                        const sourceLetter = gameState.scrambledLetters.find(l => l.id === guessSpot.id);
+                        if (sourceLetter) {
+                            sourceLetter.used = false;
+                        }
+                    }
+                    guessSpot.letter = null;
+                    guessSpot.id = null;
+                });
+
+                const maxAttemptsForScore = 4; // 10 points is 4th try (index 3)
+                const attemptsRemaining = maxAttemptsForScore - gameState.currentWordAttempts;
+                
+                let attemptMessage;
+                if (attemptsRemaining > 0) {
+                     attemptMessage = `您還有 ${attemptsRemaining} 次機會獲得分數！`;
+                } else if (attemptsRemaining === 0) {
+                     attemptMessage = `這是您獲得 10 金幣的最後一次機會！`;
+                } else {
+                     attemptMessage = `您已用完所有分數機會，但必須答對才能進入下一題。`;
+                }
+
+                gameState.message = `抱歉，拼字錯誤 (第 ${gameState.currentWordAttempts + 1} 次嘗試)。${attemptMessage}`;
+
+                $gameContainer.classList.add('incorrect-animation');
+                setTimeout(() => {
+                    $gameContainer.classList.remove('incorrect-animation');
+                    // 答錯後不換題，等待玩家再次嘗試
+                }, 500); 
+            }
+            renderUI();
+        };
+        
+        // 結束遊戲
+        const endGame = () => {
+            gameState.gameFinished = true;
+            gameState.awaitingNextWord = false;
+            
+            saveHighScore(); // 處理分數 (只要分數 > 0 就觸發全球榜提交流程)
+
+            gameState.message = `遊戲結束！您總共獲得 ${gameState.currentScore} 金幣。`;
+            $guessArea.innerHTML = `<div class="text-2xl font-bold text-primary">最終得分：${gameState.currentScore} 金幣！</div>`;
+            $scrambleArea.innerHTML = `<div class="text-lg text-gray-600">挑戰完成，點擊「重新開始」再次挑戰。</div>`;
+            renderUI();
+        };
+
+        // 渲染 UI
+        const renderUI = () => {
+            // 渲染分數和訊息
+            $score.textContent = gameState.currentScore;
+            $highScore.textContent = gameState.highScore;
+            $messageBox.textContent = gameState.message;
+            document.getElementById('user-id-display').textContent = gameState.userId || '匿名使用者 (載入中)';
+
+            // 渲染暱稱輸入 Modal
+            if (gameState.showNicknameModal) {
+                $nicknameInputModal.classList.remove('hidden');
+                $nicknameInputModal.classList.add('modal-overlay');
+                // 確保輸入框內是當前的預設暱稱
+                $nicknameInput.value = gameState.nickname || '';
+            } else {
+                $nicknameInputModal.classList.add('hidden');
+                $nicknameInputModal.classList.remove('modal-overlay');
+            }
+
+            // 渲染全球排行榜
+            $leaderboardArea.innerHTML = `
+                <h3 class="text-xl font-bold text-gray-700 mb-3 text-center">🏆 全球排行榜 (Top 10)</h3>
+                <div class="bg-gray-100 p-3 rounded-lg shadow-inner">
+                    ${gameState.leaderboard.length === 0 ? 
+                        '<p class="text-center text-gray-500">目前沒有分數，快來當第一名！</p>' :
+                        `<div class="space-y-1">
+                            ${gameState.leaderboard.map((entry, index) => `
+                                <div class="flex justify-between items-center py-1 px-2 rounded-md ${entry.userId === gameState.userId ? 'bg-yellow-200 font-bold' : 'hover:bg-gray-200'}">
+                                    <span class="text-sm w-8">${index + 1}.</span>
+                                    <span class="flex-grow truncate text-sm">${entry.nickname}</span>
+                                    <span class="text-lg font-mono text-primary">${entry.score}</span>
+                                </div>
+                            `).join('')}
+                        </div>`
+                    }
+                </div>
+            `;
+
+
+            // -------------------------------------
+            // 狀態 3: 答對後等待使用者進入下一題 (Click-to-Speak 模式)
+            // -------------------------------------
+            if (gameState.awaitingNextWord && gameState.lastCorrectWord) {
+                $questionNumber.textContent = '答對了！';
+                $questionPrompt.textContent = `恭喜！您已成功拼出：`;
+                
+                $scrambleArea.innerHTML = '';
+                $scrambleArea.classList.add('hidden');
+
+                $guessArea.innerHTML = `
+                    <div class="flex flex-col items-center justify-center space-y-4 w-full">
+                        <button 
+                            onclick="window.speakLastWord()" 
+                            class="text-6xl font-extrabold text-success bg-green-200 p-4 rounded-xl shadow-xl transform transition duration-300 hover:scale-105 active:scale-95 border-b-4 border-green-800"
+                        >
+                            ${gameState.lastCorrectWord}
+                        </button>
+                        <p class="text-xl text-gray-600">👆 點擊單字可重複發音</p>
+                    </div>
+                `;
+
+                $submitButton.classList.add('hidden');
+                $startButton.textContent = "下一題";
+                $startButton.onclick = window.handleNextWord;
+                $startButton.classList.remove('hidden');
+                
+                return;
+            }
+            
+            $scrambleArea.classList.remove('hidden');
+
+            // -------------------------------------
+            // 狀態 1 & 2: 初始狀態 或 遊戲結束
+            // -------------------------------------
+            if (!gameState.gameStarted || gameState.gameFinished) {
+                $questionNumber.textContent = '挑戰';
+                $questionPrompt.textContent = '數字 1 到 5 拼字挑戰';
+                $submitButton.classList.add('hidden');
+                
+                if (!gameState.gameFinished) {
+                    $guessArea.innerHTML = `<div class="text-xl text-gray-500">點擊下方按鈕開始</div>`;
+                    $scrambleArea.innerHTML = `<div class="text-lg text-gray-400">系統準備中...</div>`;
+                    $startButton.textContent = "開始遊戲";
+                } else {
+                    $startButton.textContent = "重新開始";
+                }
+                
+                $startButton.onclick = window.startGame;
+                $startButton.classList.remove('hidden');
+                return;
+            }
+
+            // -------------------------------------
+            // 狀態 4: 遊戲進行中 (正常拼字模式)
+            // -------------------------------------
+
+            $startButton.classList.add('hidden');
+            $submitButton.classList.remove('hidden');
+
+            const currentWordObj = gameState.words[gameState.wordIndex];
+
+            $questionNumber.textContent = `第 ${gameState.wordIndex + 1} / ${gameState.words.length} 題`;
+            $questionPrompt.textContent = `拼出數字 ${currentWordObj.number} 的英文單字：`;
+
+
+            // 渲染拼字區 (Guess Area)
+            $guessArea.innerHTML = gameState.currentGuess.map(spot => `
+                <div 
+                    class="letter-tile h-12 w-12 sm:h-16 sm:w-16 flex items-center justify-center font-bold text-xl sm:text-2xl rounded-lg border-2 ${spot.letter === null ? 'empty-spot border-dashed border-gray-400 text-gray-400' : 'bg-white border-primary text-primary shadow-md'}"
+                    data-spot-index="${spot.spotIndex}"
+                    data-id="${spot.id}"
+                    onclick="window.handleLetterClick(event)"
+                >
+                    ${spot.letter || ''}
+                </div>
+            `).join('');
+
+            // 渲染提示字母區 (Scramble Area)
+            $scrambleArea.innerHTML = gameState.scrambledLetters.map(letterObj => `
+                <div 
+                    class="letter-tile h-12 w-12 sm:h-14 sm:w-14 flex items-center justify-center font-bold text-lg rounded-full bg-secondary text-white shadow-lg ${letterObj.used ? 'opacity-30 pointer-events-none' : 'hover:bg-yellow-600'}"
+                    data-id="${letterObj.id}"
+                    data-letter="${letterObj.letter}"
+                    onclick="window.handleLetterClick(event)"
+                >
+                    ${letterObj.letter}
+                </div>
+            `).join('');
+        };
+
+        // -------------------------------------
+        // 全域暴露函式 (供 HTML 內聯事件使用)
+        // -------------------------------------
+        window.startGame = startGame;
+        window.handleLetterClick = handleLetterClick;
+        window.handleSubmit = handleSubmit;
+        window.handleNextWord = handleNextWord;
+        window.speakLastWord = speakLastWord;
+        window.handleNicknameSubmit = handleNicknameSubmit;
+
+        // 頁面載入完成後初始化
+        window.onload = initializeFirebase;
+    </script>
+</head>
+<body class="bg-background min-h-screen flex items-center justify-center p-4 font-sans">
+
+    <!-- 暱稱輸入 Modal -->
+    <div id="nickname-input-modal" class="hidden">
+        <div class="modal-content">
+            <h2 class="text-2xl font-bold text-primary mb-4 text-center">提交排行榜分數！</h2>
+            <p class="text-gray-700 mb-4 text-center">請輸入您的暱稱 (2-12 個字元)，將分數提交至全球排行榜。</p>
+            <input 
+                type="text" 
+                id="nickname-input" 
+                maxlength="12"
+                placeholder="輸入暱稱" 
+                class="w-full p-3 border-2 border-gray-300 rounded-lg focus:border-primary focus:ring focus:ring-primary focus:ring-opacity-50 mb-4"
+            >
+            <button 
+                onclick="window.handleNicknameSubmit()" 
+                class="w-full bg-success hover:bg-green-700 text-white font-bold py-3 rounded-lg shadow-md transition duration-200"
+            >
+                提交分數
+            </button>
+        </div>
+    </div>
+
+    <!-- 主遊戲容器 -->
+    <div id="game-container" class="w-full max-w-2xl bg-white rounded-xl shadow-2xl p-6 sm:p-8">
+        
+        <h1 class="text-3xl sm:text-4xl font-extrabold text-primary text-center mb-6 border-b-4 border-secondary pb-2">
+            🔢 數字拼字金幣挑戰
+        </h1>
+
+        <!-- 頂部資訊區 -->
+        <div class="flex justify-between items-center mb-6 p-3 bg-gray-100 rounded-lg">
+            <div class="text-center">
+                <p class="text-sm text-gray-600">目前得分 (金幣)</p>
+                <p id="current-score" class="text-2xl font-bold text-yellow-600">0</p>
+            </div>
+            <div class="text-center">
+                <p class="text-sm text-gray-600">您的最高紀錄</p>
+                <p id="high-score" class="text-2xl font-bold text-red-500">0</p>
+            </div>
+            <div class="text-center">
+                <p id="question-number" class="text-sm text-gray-600">挑戰</p>
+                <p class="text-2xl font-bold text-green-600">1-5</p>
+            </div>
+        </div>
+        
+        <!-- 訊息區 -->
+        <div id="message-box" class="text-center text-lg font-semibold h-10 flex items-center justify-center mb-6 bg-blue-100 text-blue-800 rounded-lg p-2 transition duration-300">
+            載入中...
+        </div>
+
+        <!-- 載入中指示器 -->
+        <div id="loading" class="flex justify-center items-center h-24">
+            <div class="flex space-x-2">
+                <div class="loading-dot w-3 h-3 bg-primary rounded-full"></div>
+                <div class="loading-dot w-3 h-3 bg-primary rounded-full"></div>
+                <div class="loading-dot w-3 h-3 bg-primary rounded-full"></div>
+            </div>
+        </div>
+
+        <!-- 遊戲主體 -->
+        <div id="game-area" class="space-y-8">
+            
+            <p id="question-prompt" class="text-xl sm:text-2xl font-bold text-gray-800 text-center">
+                數字 1 到 5 拼字挑戰
+            </p>
+
+            <!-- 拼字區 (Guess Area) -->
+            <div class="p-4 bg-purple-50 rounded-lg shadow-inner">
+                <p class="text-center text-sm text-gray-500 mb-3">您的拼字 (點擊字母將其移回提示區)</p>
+                <div id="guess-area" class="flex justify-center gap-2 flex-wrap">
+                    <!-- 字母拼字位置將由 JS 渲染 -->
+                    <div class="text-xl text-gray-500">點擊下方按鈕開始</div>
+                </div>
+            </div>
+
+            <!-- 提示字母區 (Scramble Area) -->
+            <div class="p-4 bg-green-50 rounded-lg shadow-inner">
+                <p class="text-center text-sm text-gray-500 mb-3">字母提示 (點擊字母將其放入拼字區)</p>
+                <div id="scramble-area" class="flex justify-center gap-3 flex-wrap">
+                    <!-- 提示字母將由 JS 渲染 -->
+                    <div class="text-lg text-gray-400">系統準備中...</div>
+                </div>
+            </div>
+
+            <!-- 操作按鈕 -->
+            <div class="flex justify-center pt-4">
+                <button 
+                    id="start-button" 
+                    onclick="window.startGame()" 
+                    class="hidden bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-8 rounded-xl shadow-lg transform transition duration-200 hover:scale-105"
+                >
+                    開始遊戲
+                </button>
+                <button 
+                    id="submit-button" 
+                    onclick="window.handleSubmit()" 
+                    class="hidden bg-primary hover:bg-indigo-600 text-white font-bold py-3 px-8 rounded-xl shadow-lg transform transition duration-200 hover:scale-105 disabled:opacity-50"
+                >
+                    提交答案
+                </button>
+            </div>
+        </div>
+
+        <!-- 排行榜區 -->
+        <div id="leaderboard-area" class="mt-8 border-t pt-6">
+            <!-- 排行榜將由 JS 渲染 -->
+        </div>
+
+        <!-- 使用者 ID 顯示 (用於偵錯，並高亮排行榜上的自己) -->
+        <div class="mt-8 text-xs text-gray-400 text-center">
+            <p>應用程式 ID: <span class="font-mono">${appId}</span></p>
+            <p>使用者 ID: <span id="user-id-display">正在載入...</span></p>
+        </div>
+    </div>
+</body>
+</html>
